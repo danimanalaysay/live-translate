@@ -157,7 +157,7 @@
   <div id="groqBox">
     <label for="qkey">Groq API key <a href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--accent)">get a free key</a></label>
     <input type="password" id="qkey" autocomplete="off" spellcheck="false" placeholder="gsk_… (saved on this device only)">
-    <label for="gain">Microphone boost: <span id="gainVal"></span></label>
+    <label for="gain">Microphone boost (maximum, raised automatically for quiet voices): <span id="gainVal"></span></label>
     <input type="range" id="gain" min="1" max="10" step="0.5">
     <div class="row" style="justify-content:flex-start;margin-top:8px">
       <button id="testQ">Test mic + key</button>
@@ -254,7 +254,7 @@
     chunk: store.get('chunk', 'fast'), turns: store.get('turns', 'voice'), polish: store.get('polish', '1'),
     autoEn: store.get('autoEn', '1'), flow: store.get('flow', 'transcribe'),
     terms: store.get('terms', ''),
-    listener: store.get('listener', 'phone'), qkey: store.get('qkey', ''), gain: store.get('gain', '4'),
+    listener: store.get('listener', 'phone'), qkey: store.get('qkey', ''), gain: store.get('gain', '8'),
     engine: store.get('engine', 'google'), gkey: store.get('gkey', ''), gmodel: store.get('gmodel', ''),
     okey: store.get('okey', ''), omodel: store.get('omodel', ''), ckey: store.get('ckey', ''), cmodel: store.get('cmodel', ''),
   };
@@ -269,7 +269,6 @@
     if (document.activeElement !== $('qkey')) $('qkey').value = cfg.qkey;
     if (document.activeElement !== $('terms')) $('terms').value = cfg.terms;
     $('gain').value = cfg.gain; $('gainVal').textContent = cfg.gain + '×';
-    if (gq.gainNode) gq.gainNode.gain.value = +cfg.gain;
     $('liveOnly').style.display = tf() ? 'none' : '';
     $('flowInfo').textContent = tf()
       ? 'The original words appear first, as they are heard. Each finished sentence is then translated, with the sentences before it as context; very short bits wait a moment and are translated together with the next sentence.'
@@ -1028,6 +1027,7 @@
       const bars = Math.max(0, Math.min(10, Math.round(gq.level * 50)));
       if (secs > 10 && !gq.sent) hint = 'No speech detected yet: raise the Microphone boost in ⚙️, or move the phone closer.';
       $('diag').textContent = 'Check: ' + ok(dg.audio) + ' mic  level ' + '▮'.repeat(bars) + '▯'.repeat(10 - bars)
+        + (gq.autoGain ? '  boost ' + gq.autoGain.toFixed(1) + '×' : '')
         + '  · clips sent ' + gq.sent + ', written ' + dg.results + (gq.dropped ? ', noise skipped ' + gq.dropped : '') + (dg.err ? '  · last error: ' + dg.err : '') + (hint ? '\n⚠️ ' + hint : '');
       $('diag').style.whiteSpace = 'pre-wrap';
       return;
@@ -1135,17 +1135,23 @@
   async function openBoostedMic() {
     const ctx = new (window.AudioContext || window.webkitAudioContext)(); // made during the tap, so iPhone allows it
     let stream;
-    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } }); }
+    // No phone-call noise suppression: it is made for a mouth next to the phone and removes distant voices as "noise".
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } }); }
     catch (e) { ctx.close(); throw new Error('Microphone not allowed (' + e.message + ')'); }
     try { await ctx.resume(); } catch {}
     const src = ctx.createMediaStreamSource(stream);
+    const raw = ctx.createAnalyser(); raw.fftSize = 1024; src.connect(raw); // level before the boost, for auto-levelling
+    // speech filter: cut rumble (air-con, footsteps, table knocks) and hiss, lift the range that makes words clear
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 100;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 7500;
+    const pres = ctx.createBiquadFilter(); pres.type = 'peaking'; pres.frequency.value = 2800; pres.Q.value = 0.9; pres.gain.value = 5;
     const gain = ctx.createGain(); gain.gain.value = +cfg.gain;
     const comp = ctx.createDynamicsCompressor(); // keeps loud moments from distorting after the boost
     comp.threshold.value = -20; comp.knee.value = 10; comp.ratio.value = 8; comp.attack.value = 0.005; comp.release.value = 0.25;
     const an = ctx.createAnalyser(); an.fftSize = 1024;
     const dest = ctx.createMediaStreamDestination();
-    src.connect(gain); gain.connect(comp); comp.connect(an); comp.connect(dest);
-    return { ctx, stream, gain, an, out: dest.stream };
+    src.connect(hp); hp.connect(lp); lp.connect(pres); pres.connect(gain); gain.connect(comp); comp.connect(an); comp.connect(dest);
+    return { ctx, stream, gain, an, raw, out: dest.stream };
   }
   // Whisper sometimes "hears" video-subtitle phrases in silence or noise: drop those.
   const HALLU = /(字幕|訂閱|订阅|點贊|点赞|轉發|打賞|明鏡|謝謝觀看|谢谢观看|感謝觀看|感谢观看|Amara|請不吝|请不吝|優優|以下是台灣|影片|動画|视频|視頻|本節目|本节目|※)/i;
@@ -1174,7 +1180,10 @@
     if (!r.ok) { const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
     if (Array.isArray(j.segments)) {
       // keep only parts that are clearly speech: Whisper invents text for silence and noise
-      const keep = j.segments.filter(s => (s.no_speech_prob ?? 0) < 0.5 && (s.avg_logprob ?? 0) > -1 && (s.compression_ratio ?? 1) < 2.4);
+      // Whisper's own rule: "no speech" only when it is both likely silence AND unsure of the words, so faint
+      // real speech is kept; made-up subtitle lines are removed by the text checks in cleanWhisper.
+      const keep = j.segments.filter(s => !((s.no_speech_prob ?? 0) > 0.6 && (s.avg_logprob ?? 0) < -0.7)
+        && (s.avg_logprob ?? 0) > -1.3 && (s.compression_ratio ?? 1) < 2.4);
       gq.dropped += j.segments.length - keep.length;
       return keep.map(s => cleanWhisper(s.text)).filter(Boolean).join(base(cfg.src) === 'en' ? ' ' : '');
     }
@@ -1231,7 +1240,8 @@
     try { m = await openBoostedMic(); }
     catch (e) { status(e.message + '. Allow the microphone for this page, then tap Start.', true); stop(); return; }
     if (!running) { m.stream.getTracks().forEach(t => t.stop()); m.ctx.close(); return; }
-    Object.assign(gq, { ctx: m.ctx, stream: m.stream, gainNode: m.gain, an: m.an, out: m.out, mime: pickMime() });
+    Object.assign(gq, { ctx: m.ctx, stream: m.stream, gainNode: m.gain, an: m.an, raw: m.raw, out: m.out, mime: pickMime(), voiceLvl: 0.01 });
+    const rawBuf = new Float32Array(m.raw.fftSize);
     dg.audio = true;
     newClip();
     const buf = new Float32Array(gq.an.fftSize);
@@ -1243,7 +1253,17 @@
       // A far voice is hard to tell from room noise, so don't try: Whisper decides what is speech. Here we only
       // cut clips where the sound dips (the speaker's small pauses), 3-12 s long, and skip clips of true silence.
       gq.avg = (gq.avg || rms) * 0.97 + rms * 0.03; // the last ~2 s
-      if (rms > 0.003) { gq.speechMs += 50; dg.speech = dg.speech || 1; }
+      if (rms > 0.0015) { gq.speechMs += 50; dg.speech = dg.speech || 1; }
+      // Auto-level: follow how loud voices are arriving (before the boost) and raise quiet ones, up to the boost
+      // setting, aiming at a clear level for Whisper. Changes slowly, so it does not pump up the silence between words.
+      gq.raw.getFloatTimeDomainData(rawBuf);
+      let r2 = 0; for (let i = 0; i < rawBuf.length; i++) r2 += rawBuf[i] * rawBuf[i];
+      const rr = Math.sqrt(r2 / rawBuf.length);
+      // rises quickly for a loud voice; settles on a quieter voice within ~2 s; holds through real silence
+      if (rr > 0.0012) gq.voiceLvl = Math.max(0.0005, gq.voiceLvl + (rr - gq.voiceLvl) * (rr > gq.voiceLvl ? 0.15 : 0.03));
+      const want = Math.min(+cfg.gain, Math.max(1, 0.06 / gq.voiceLvl));
+      try { gq.gainNode.gain.setTargetAtTime(want, gq.ctx.currentTime, 0.8); } catch { gq.gainNode.gain.value = want; }
+      gq.autoGain = want;
       if (rms < gq.avg * 0.6) gq.quietMs += 50; else gq.quietMs = 0;
       const dur = Date.now() - gq.clipStart;
       if ((dur >= 3000 && gq.quietMs >= 350) || dur >= 12000) newClip();
@@ -1255,7 +1275,7 @@
     const r = gq.rec; gq.rec = null;
     if (r && r.state !== 'inactive') { r._send = gq.speechMs >= 400; r.stop(); }
     const { stream, ctx } = gq;
-    Object.assign(gq, { stream: null, ctx: null, gainNode: null, an: null, out: null });
+    Object.assign(gq, { stream: null, ctx: null, gainNode: null, an: null, raw: null, out: null, autoGain: 0 });
     setTimeout(() => { try { stream && stream.getTracks().forEach(t => t.stop()); } catch {} try { ctx && ctx.close(); } catch {} }, 300);
   }
   $('testQ').onclick = async () => {
