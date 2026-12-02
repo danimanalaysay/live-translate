@@ -258,6 +258,8 @@
     engine: store.get('engine', 'google'), gkey: store.get('gkey', ''), gmodel: store.get('gmodel', ''),
     okey: store.get('okey', ''), omodel: store.get('omodel', ''), ckey: store.get('ckey', ''), cmodel: store.get('cmodel', ''),
   };
+  // Older Haiku saved on this phone → move to Haiku 5.5 (newer, about 10× cheaper).
+  if (/^claude-(haiku-4|3-5-haiku)/.test(cfg.cmodel)) { cfg.cmodel = 'claude-haiku-5-5'; store.set('cmodel', cfg.cmodel); }
   // "Transcribe first": show the original words as heard, translate whole paragraphs when the speaker pauses.
   const tf = () => cfg.flow !== 'live';
   function applyCfg() {
@@ -498,13 +500,17 @@
     }
   }
   async function claudeCall(key, model, sys, prompt, maxTokens = 1024) {
-    const body = { model, max_tokens: maxTokens, system: sys, messages: [{ role: 'user', content: prompt }], temperature: 0.2 };
+    const body = { model, max_tokens: maxTokens, system: sys, messages: [{ role: 'user', content: prompt }] };
+    // Claude 5 models don't accept temperature. Haiku 5.5 thinks by default: turn it off for speed.
+    if (modelVersion(model) < 5) body.temperature = 0.2;
+    if (/haiku/.test(model) && modelVersion(model) >= 5) body.thinking = { type: 'disabled' };
     const call = () => fetch(CLAUDE_API + 'messages', { method: 'POST', headers: claudeHeaders(key), body: JSON.stringify(body) });
     let r = await call();
-    if (r.status === 400) { // some models reject settings like temperature: try once without
+    for (let i = 0; i < 2 && r.status === 400; i++) { // a model rejects a setting: drop it and try again
       const err = await apiError(r);
-      if (!/temperature/i.test(err.message)) throw err;
-      delete body.temperature;
+      if (/temperature/i.test(err.message) && body.temperature !== undefined) delete body.temperature;
+      else if (/thinking/i.test(err.message) && body.thinking) delete body.thinking;
+      else throw err;
       r = await call();
     }
     if (!r.ok) throw await apiError(r);
@@ -522,8 +528,8 @@
       note: 'Needs an OpenAI API key with billing set up at platform.openai.com. A ChatGPT Plus subscription does not include it. You pay per use, usually well under $1 for an hour-long meeting with a "mini" model. OpenAI does not train on API data by default. If it fails, the page uses Google Translate.',
       label: m => m, def: 'gpt-4.1-mini', list: listOpenAIModels, call: openaiCall },
     claude: { name: 'Claude', keyKey: 'ckey', modelKey: 'cmodel', link: 'https://console.anthropic.com/settings/keys', linkText: 'get a key',
-      note: 'Needs an Anthropic API key with credits at console.anthropic.com. A Claude Pro subscription does not include it. You pay per use, usually around $1 or less for an hour-long meeting with Haiku. Anthropic does not train on API data by default. If it fails, the page uses Google Translate.',
-      label: m => m, def: 'claude-haiku-4-5', list: listClaudeModels, call: claudeCall },
+      note: 'Needs an Anthropic API key with credits at console.anthropic.com. A Claude Pro subscription does not include it. You pay per use, about 10 cents for an hour-long meeting with Haiku 5.5. Anthropic does not train on API data by default. If it fails, the page uses Google Translate.',
+      label: m => m, def: 'claude-haiku-5-5', list: listClaudeModels, call: claudeCall },
   };
 
   $('testKey').onclick = async () => {
