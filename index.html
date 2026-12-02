@@ -258,8 +258,12 @@
     engine: store.get('engine', 'google'), gkey: store.get('gkey', ''), gmodel: store.get('gmodel', ''),
     okey: store.get('okey', ''), omodel: store.get('omodel', ''), ckey: store.get('ckey', ''), cmodel: store.get('cmodel', ''),
   };
-  // Older Haiku saved on this phone → move to Haiku 5.5 (newer, about 10× cheaper).
-  if (/^claude-(haiku-4|3-5-haiku)/.test(cfg.cmodel)) { cfg.cmodel = 'claude-haiku-5-5'; store.set('cmodel', cfg.cmodel); }
+  // Move this phone to Haiku 5.5 once: older Haiku, or a big model the old auto-pick chose (Fable 5.2 costs 80× more).
+  // After this, a model picked by hand in Settings is kept.
+  if (cfg.cmodel && cfg.cmodel !== 'claude-haiku-5-5' && !store.get('cmodelFix1', '')) {
+    cfg.cmodel = 'claude-haiku-5-5'; store.set('cmodel', cfg.cmodel);
+  }
+  store.set('cmodelFix1', '1');
   // "Transcribe first": show the original words as heard, translate whole paragraphs when the speaker pauses.
   const tf = () => cfg.flow !== 'live';
   function applyCfg() {
@@ -451,9 +455,9 @@
     if (/chat-latest/.test(id)) s -= 50;
     return s;
   }
-  // Claude: prefer the newest Haiku (fastest), then Sonnet, then Opus.
+  // Claude: always prefer the newest Haiku (fastest, cheapest), then Sonnet. Opus/Fable/Mythos last: 40–80× the price.
   function rankClaude(id) {
-    return modelVersion(id) * 100 + (/haiku/.test(id) ? 50 : /sonnet/.test(id) ? 30 : 0);
+    return modelVersion(id) * 100 + (/haiku/.test(id) ? 2000 : /sonnet/.test(id) ? 1000 : 0);
   }
   const CLAUDE_API = 'https://api.anthropic.com/v1/';
   const claudeHeaders = key => ({ 'x-api-key': key, 'anthropic-version': '2023-06-01',
