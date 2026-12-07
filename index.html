@@ -692,7 +692,7 @@
       const n = stmt.reduce((k, x) => k + x.e.zh.length, 0), spaced = /^en/.test(lang);
       clearTimeout(paraTimer);
       if (n >= (spaced ? 40 : 14)) closeStatement();
-      else paraTimer = setTimeout(closeStatement, useGroq() ? 2500 : PARA_PAUSE);
+      else paraTimer = setTimeout(closeStatement, useGroq() ? 1000 : PARA_PAUSE);
       if (stick) scrollDown(true);
       return;
     }
@@ -1263,7 +1263,7 @@
     if (old && old.state !== 'inactive') { old._send = hadSpeech; old.stop(); }
   }
   async function startGroq() {
-    Object.assign(gq, { sent: 0, tail: '', chain: Promise.resolve(), level: 0, avg: 0, dropped: 0, recent: [] });
+    Object.assign(gq, { sent: 0, tail: '', chain: Promise.resolve(), level: 0, avg: 0, dropped: 0, recent: [], sends: [] });
     if (!window.MediaRecorder) { status('This browser cannot record audio. Update the phone, or use Safari / Chrome.', true); stop(); return; }
     let m;
     try { m = await openBoostedMic(); }
@@ -1295,7 +1295,10 @@
       gq.autoGain = want;
       if (rms < gq.avg * 0.6) gq.quietMs += 50; else gq.quietMs = 0;
       const dur = Date.now() - gq.clipStart;
-      if ((dur >= 3000 && gq.quietMs >= 350) || dur >= 12000) newClip();
+      // Short clips = words appear sooner. Groq's free tier allows ~20 clips a minute: near that, make clips longer.
+      const now = Date.now(); gq.sends = (gq.sends || []).filter(t => now - t < 60000);
+      const busy = gq.sends.length >= 17, maxDur = busy ? 12000 : 6000;
+      if ((dur >= (busy ? 5000 : 2500) && gq.quietMs >= 250) || dur >= maxDur) { if (gq.speechMs >= 300) gq.sends.push(now); newClip(); }
       if (++gq.ticks % 5 === 0) showDiag();
     }, 50);
   }
