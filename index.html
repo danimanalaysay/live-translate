@@ -153,12 +153,24 @@
   <select id="listener">
     <option value="phone">Phone's built-in speech recognition (free, needs a close speaker)</option>
     <option value="groq">Groq Whisper (free key, hears far/quiet speakers, mic boost)</option>
+    <option value="soniox">Soniox live (paid key, about $0.12/hour: words appear while they are spoken, mic boost)</option>
   </select>
+  <div id="sonioxBox">
+    <label for="skey">Soniox API key <a href="https://console.soniox.com" target="_blank" rel="noopener" style="color:var(--accent)">get a key</a></label>
+    <input type="password" id="skey" autocomplete="off" spellcheck="false" placeholder="Soniox key (saved on this device only)">
+    <div class="row" style="justify-content:flex-start;margin-top:8px">
+      <button id="testS">Test key</button>
+      <span id="sMsg" style="font-size:13px;color:var(--muted);align-self:center"></span>
+    </div>
+    <p style="font-size:12px;color:var(--muted);margin:8px 0 0">Streams the room's sound (with the boost below) to Soniox, which writes words down as they are spoken, like a live caption. Each finished sentence is then translated with the translator above.</p>
+  </div>
+  <div id="micBox">
+    <label for="gain">Microphone boost (maximum, raised automatically for quiet voices): <span id="gainVal"></span></label>
+    <input type="range" id="gain" min="1" max="10" step="0.5">
+  </div>
   <div id="groqBox">
     <label for="qkey">Groq API key <a href="https://console.groq.com/keys" target="_blank" rel="noopener" style="color:var(--accent)">get a free key</a></label>
     <input type="password" id="qkey" autocomplete="off" spellcheck="false" placeholder="gsk_… (saved on this device only)">
-    <label for="gain">Microphone boost (maximum, raised automatically for quiet voices): <span id="gainVal"></span></label>
-    <input type="range" id="gain" min="1" max="10" step="0.5">
     <div class="row" style="justify-content:flex-start;margin-top:8px">
       <button id="testQ">Test mic + key</button>
       <span id="qMsg" style="font-size:13px;color:var(--muted);align-self:center"></span>
@@ -254,7 +266,7 @@
     chunk: store.get('chunk', 'fast'), turns: store.get('turns', 'voice'), polish: store.get('polish', '1'),
     autoEn: store.get('autoEn', '1'), flow: store.get('flow', 'transcribe'),
     terms: store.get('terms', ''),
-    listener: store.get('listener', 'phone'), qkey: store.get('qkey', ''), gain: store.get('gain', '8'),
+    listener: store.get('listener', 'phone'), qkey: store.get('qkey', ''), skey: store.get('skey', ''), gain: store.get('gain', '8'),
     engine: store.get('engine', 'google'), gkey: store.get('gkey', ''), gmodel: store.get('gmodel', ''),
     okey: store.get('okey', ''), omodel: store.get('omodel', ''), ckey: store.get('ckey', ''), cmodel: store.get('cmodel', ''),
   };
@@ -272,7 +284,10 @@
     $('liveTr').value = cfg.liveTr; $('theme').value = cfg.theme; $('chunk').value = cfg.chunk; $('turns').value = cfg.turns; $('polish').value = cfg.polish; $('autoEn').value = cfg.autoEn;
     $('flow').value = cfg.flow;
     $('listener').value = cfg.listener; $('groqBox').style.display = cfg.listener === 'groq' ? '' : 'none';
+    $('sonioxBox').style.display = cfg.listener === 'soniox' ? '' : 'none';
+    $('micBox').style.display = cfg.listener === 'phone' ? 'none' : '';
     if (document.activeElement !== $('qkey')) $('qkey').value = cfg.qkey;
+    if (document.activeElement !== $('skey')) $('skey').value = cfg.skey;
     if (document.activeElement !== $('terms')) $('terms').value = cfg.terms;
     $('gain').value = cfg.gain; $('gainVal').textContent = cfg.gain + '×';
     $('liveOnly').style.display = tf() ? 'none' : '';
@@ -317,6 +332,8 @@
   $('terms').addEventListener('input', e => { cfg.terms = e.target.value; store.set('terms', cfg.terms); });
   const saveQ = e => { cfg.qkey = e.target.value.trim(); store.set('qkey', cfg.qkey); };
   $('qkey').addEventListener('input', saveQ); $('qkey').addEventListener('change', saveQ);
+  const saveS = e => { cfg.skey = e.target.value.trim(); store.set('skey', cfg.skey); };
+  $('skey').addEventListener('input', saveS); $('skey').addEventListener('change', saveS);
   bind('engine', 'engine');
   $('amodel').addEventListener('input', e => {
     const p = PROV[cfg.engine]; if (!p) return;
@@ -692,7 +709,7 @@
       const n = stmt.reduce((k, x) => k + x.e.zh.length, 0), spaced = /^en/.test(lang);
       clearTimeout(paraTimer);
       if (n >= (spaced ? 40 : 14)) closeStatement();
-      else paraTimer = setTimeout(closeStatement, useGroq() ? 1000 : PARA_PAUSE);
+      else paraTimer = setTimeout(closeStatement, ownMic() ? 1000 : PARA_PAUSE);
       if (stick) scrollDown(true);
       return;
     }
@@ -1033,6 +1050,15 @@
     const ok = b => b ? '✅' : '⬜';
     let hint = '';
     const secs = (Date.now() - dg.startedAt) / 1000;
+    if (useSoniox()) {
+      const bars = Math.max(0, Math.min(10, Math.round(gq.level * 50)));
+      if (secs > 10 && !dg.results && !sx.final && !sx.interim && sx.connected) hint = 'No words yet: raise the Microphone boost in ⚙️, or move the phone closer.';
+      $('diag').textContent = 'Check: ' + ok(dg.audio) + ' mic  level ' + '▮'.repeat(bars) + '▯'.repeat(10 - bars)
+        + (gq.autoGain ? '  boost ' + gq.autoGain.toFixed(1) + '×' : '')
+        + '  · ' + ok(sx.connected) + ' Soniox  · sentences ' + dg.results + (dg.err ? '  · last error: ' + dg.err : '') + (hint ? '\n⚠️ ' + hint : '');
+      $('diag').style.whiteSpace = 'pre-wrap';
+      return;
+    }
     if (useGroq()) {
       const bars = Math.max(0, Math.min(10, Math.round(gq.level * 50)));
       if (secs > 10 && !gq.sent) hint = 'No speech detected yet: raise the Microphone boost in ⚙️, or move the phone closer.';
@@ -1262,6 +1288,28 @@
     }
     if (old && old.state !== 'inactive') { old._send = hadSpeech; old.stop(); }
   }
+  // Every 50 ms, for both Groq and Soniox: measure the sound and auto-level the boost. Returns the loudness.
+  function micTick() {
+    const buf = gq.buf || (gq.buf = new Float32Array(gq.an.fftSize));
+    const rawBuf = gq.rawBuf || (gq.rawBuf = new Float32Array(gq.raw.fftSize));
+    gq.an.getFloatTimeDomainData(buf);
+    let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
+    const rms = Math.sqrt(s / buf.length);
+    gq.level = gq.level * 0.6 + rms * 0.4;
+    gq.avg = (gq.avg || rms) * 0.97 + rms * 0.03; // the last ~2 s
+    if (rms > 0.0015) dg.speech = dg.speech || 1;
+    // Auto-level: follow how loud voices are arriving (before the boost) and raise quiet ones, up to the boost
+    // setting. Changes slowly, so it does not pump up the silence between words.
+    gq.raw.getFloatTimeDomainData(rawBuf);
+    let r2 = 0; for (let i = 0; i < rawBuf.length; i++) r2 += rawBuf[i] * rawBuf[i];
+    const rr = Math.sqrt(r2 / rawBuf.length);
+    // rises quickly for a loud voice; settles on a quieter voice within ~2 s; holds through real silence
+    if (rr > 0.0012) gq.voiceLvl = Math.max(0.0005, gq.voiceLvl + (rr - gq.voiceLvl) * (rr > gq.voiceLvl ? 0.15 : 0.03));
+    const want = Math.min(+cfg.gain, Math.max(1, 0.06 / gq.voiceLvl));
+    try { gq.gainNode.gain.setTargetAtTime(want, gq.ctx.currentTime, 0.8); } catch { gq.gainNode.gain.value = want; }
+    gq.autoGain = want;
+    return rms;
+  }
   async function startGroq() {
     Object.assign(gq, { sent: 0, tail: '', chain: Promise.resolve(), level: 0, avg: 0, dropped: 0, recent: [], sends: [] });
     if (!window.MediaRecorder) { status('This browser cannot record audio. Update the phone, or use Safari / Chrome.', true); stop(); return; }
@@ -1270,29 +1318,13 @@
     catch (e) { status(e.message + '. Allow the microphone for this page, then tap Start.', true); stop(); return; }
     if (!running) { m.stream.getTracks().forEach(t => t.stop()); m.ctx.close(); return; }
     Object.assign(gq, { ctx: m.ctx, stream: m.stream, gainNode: m.gain, an: m.an, raw: m.raw, out: m.out, mime: pickMime(), voiceLvl: 0.01 });
-    const rawBuf = new Float32Array(m.raw.fftSize);
     dg.audio = true;
     newClip();
-    const buf = new Float32Array(gq.an.fftSize);
     gq.timer = setInterval(() => {
-      gq.an.getFloatTimeDomainData(buf);
-      let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i];
-      const rms = Math.sqrt(s / buf.length);
-      gq.level = gq.level * 0.6 + rms * 0.4;
+      const rms = micTick();
       // A far voice is hard to tell from room noise, so don't try: Whisper decides what is speech. Here we only
-      // cut clips where the sound dips (the speaker's small pauses), 3-12 s long, and skip clips of true silence.
-      gq.avg = (gq.avg || rms) * 0.97 + rms * 0.03; // the last ~2 s
-      if (rms > 0.0015) { gq.speechMs += 50; dg.speech = dg.speech || 1; }
-      // Auto-level: follow how loud voices are arriving (before the boost) and raise quiet ones, up to the boost
-      // setting, aiming at a clear level for Whisper. Changes slowly, so it does not pump up the silence between words.
-      gq.raw.getFloatTimeDomainData(rawBuf);
-      let r2 = 0; for (let i = 0; i < rawBuf.length; i++) r2 += rawBuf[i] * rawBuf[i];
-      const rr = Math.sqrt(r2 / rawBuf.length);
-      // rises quickly for a loud voice; settles on a quieter voice within ~2 s; holds through real silence
-      if (rr > 0.0012) gq.voiceLvl = Math.max(0.0005, gq.voiceLvl + (rr - gq.voiceLvl) * (rr > gq.voiceLvl ? 0.15 : 0.03));
-      const want = Math.min(+cfg.gain, Math.max(1, 0.06 / gq.voiceLvl));
-      try { gq.gainNode.gain.setTargetAtTime(want, gq.ctx.currentTime, 0.8); } catch { gq.gainNode.gain.value = want; }
-      gq.autoGain = want;
+      // cut clips where the sound dips (the speaker's small pauses), and skip clips of true silence.
+      if (rms > 0.0015) gq.speechMs += 50;
       if (rms < gq.avg * 0.6) gq.quietMs += 50; else gq.quietMs = 0;
       const dur = Date.now() - gq.clipStart;
       // Short clips = words appear sooner. Groq's free tier allows ~20 clips a minute: near that, make clips longer.
@@ -1307,7 +1339,7 @@
     const r = gq.rec; gq.rec = null;
     if (r && r.state !== 'inactive') { r._send = gq.speechMs >= 400; r.stop(); }
     const { stream, ctx } = gq;
-    Object.assign(gq, { stream: null, ctx: null, gainNode: null, an: null, raw: null, out: null, autoGain: 0 });
+    Object.assign(gq, { stream: null, ctx: null, gainNode: null, an: null, raw: null, out: null, autoGain: 0, buf: null, rawBuf: null });
     setTimeout(() => { try { stream && stream.getTracks().forEach(t => t.stop()); } catch {} try { ctx && ctx.close(); } catch {} }, 300);
   }
   $('testQ').onclick = async () => {
@@ -1337,10 +1369,172 @@
     }
   };
 
+  // ---------- Soniox live listener: stream the room's sound; words appear while the speaker is still talking ----------
+  const sx = { ws: null, proc: null, final: '', interim: '', speaker: null, flushTimer: null, fails: 0, retryTimer: null };
+  const useSoniox = () => cfg.listener === 'soniox';
+  const ownMic = () => useGroq() || useSoniox(); // listeners that record the room themselves (with the boost)
+  const SONIOX_WS = 'wss://stt-rt.soniox.com/transcribe-websocket';
+  // The saved key never goes into the stream: it only buys a one-minute key that opens the stream.
+  async function sonioxTempKey() {
+    const r = await fetch('https://api.soniox.com/v1/auth/temporary-api-key', { method: 'POST',
+      headers: { Authorization: 'Bearer ' + cfg.skey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ usage_type: 'transcribe_websocket', expires_in_seconds: 60 }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(j.message || j.error_message || (typeof j.detail === 'string' && j.detail) || ('HTTP ' + r.status)); e.status = r.status; throw e; }
+    const k = j.api_key || j.key || j.temporary_api_key;
+    if (!k) throw new Error('Soniox sent no temporary key');
+    return k;
+  }
+  function sonioxConfig(rate) {
+    const lang = base(cfg.src) === 'yue' ? 'zh' : base(cfg.src);
+    const c = { model: 'stt-rt-v6', audio_format: 'pcm_s16le', sample_rate: rate, num_channels: 1,
+      language_hints: [...new Set([lang, 'en'])], enable_language_identification: true,
+      enable_endpoint_detection: true, max_endpoint_delay_ms: 1000,
+      enable_speaker_diarization: cfg.turns !== 'off' };
+    const terms = cfg.terms.split(/[,，、;；\n]+/).map(t => t.trim()).filter(Boolean).slice(0, 50).map(t => t.slice(0, 60));
+    if (terms.length) c.context = { terms };
+    return c;
+  }
+  // Hand finished words to the transcript: whole sentences at once; the rest when the speaker pauses.
+  function sonioxFlush(all) {
+    clearTimeout(sx.flushTimer);
+    let text = sx.final;
+    if (!all) {
+      const m = text.match(/^[\s\S]*(?:[。？！?!]|\.(?=\s))/); // up to the last sentence end
+      if (!m) return;
+      text = m[0];
+    }
+    sx.final = sx.final.slice(text.length);
+    const parts = splitSentences(text.trim());
+    parts.forEach((s, i) => { if (i) closeStatement(); addFinal(s, looksEnglish(s) || sx.lang === 'en' && !/\p{Script=Han}/u.test(s) ? 'en-US' : undefined); });
+    if (parts.length) dg.results += parts.length;
+    sonioxLive();
+  }
+  function sonioxLive() {
+    const t = sx.final + sx.interim;
+    if (t.trim()) showLive(t); else if (lastLiveText) clearLive();
+  }
+  function sonioxMessage(ev) {
+    let j; try { j = JSON.parse(ev.data); } catch { return; }
+    if (j.error_code || j.error_type) {
+      const bad = j.error_code === 401 || /auth|key/i.test(j.error_type || '');
+      dg.err = bad ? 'Soniox key not accepted' : (j.error_message || j.error_type);
+      status(bad ? 'Soniox key not accepted. Open ⚙️ and paste it again.' : 'Soniox error: ' + dg.err, true);
+      if (bad) { sx.fatal = true; stop(); }
+      return;
+    }
+    let interim = '', end = false;
+    for (const t of j.tokens || []) {
+      if (t.translation_status === 'translation') continue;
+      if (t.text === '<end>' || t.text === '<fin>') { end = end || t.is_final; continue; }
+      if (!t.is_final) { interim += t.text; continue; }
+      // A different voice: finish what the last speaker said and start a new block.
+      if (t.speaker != null && sx.speaker != null && t.speaker !== sx.speaker && t.text.trim()) {
+        sonioxFlush(true); closeStatement(); newTurnPending = true;
+      }
+      if (t.speaker != null && t.text.trim()) sx.speaker = t.speaker;
+      if (t.language) sx.lang = t.language;
+      sx.final += t.text;
+    }
+    sx.interim = interim;
+    if ((j.tokens || []).length) { clearTimeout(paraTimer); dg.err = ''; sx.fails = 0; } // still talking: keep the paragraph open
+    if (end || sx.final.length > 120) sonioxFlush(true);
+    else {
+      sonioxFlush(false);
+      // no "end" signal (e.g. a noisy room): take what is finished once nothing new arrives for a moment
+      clearTimeout(sx.flushTimer);
+      if (sx.final.trim()) sx.flushTimer = setTimeout(() => sonioxFlush(true), sx.interim ? 2500 : 1200);
+    }
+    sonioxLive();
+  }
+  async function sonioxConnect() {
+    let key;
+    try { key = await sonioxTempKey(); }
+    catch (e) {
+      dg.err = e.status === 401 ? 'Soniox key not accepted' : e.message;
+      if (e.status === 401 || e.status === 403) { status('Soniox key not accepted. Open ⚙️ and paste it again.', true); stop(); return; }
+      return sonioxRetry();
+    }
+    if (!running || !useSoniox()) return;
+    const ws = new WebSocket(SONIOX_WS, ['soniox-api-key', key]);
+    ws.binaryType = 'arraybuffer';
+    sx.ws = ws; sx.ready = false;
+    ws.onopen = () => {
+      ws.send(JSON.stringify(sonioxConfig(sx.rate))); sx.ready = true; sx.connected = true;
+      if (sx.reconnecting) { sx.reconnecting = false; status('Listening live with Soniox again.'); }
+    };
+    ws.onmessage = sonioxMessage;
+    ws.onclose = () => {
+      if (sx.ws !== ws) return;
+      sx.ws = null; sx.ready = false; sx.connected = false;
+      sonioxFlush(true); sx.interim = ''; sonioxLive();
+      if (running && useSoniox() && !sx.fatal) sonioxRetry();
+    };
+  }
+  function sonioxRetry() {
+    if (!running) return;
+    sx.fails++;
+    if (sx.fails > 6) { status('Cannot reach Soniox (check the internet). Tap Start to try again.', true); stop(); return; }
+    status('Reconnecting to Soniox…', true); sx.reconnecting = true;
+    clearTimeout(sx.retryTimer);
+    sx.retryTimer = setTimeout(() => { if (running && useSoniox()) sonioxConnect(); }, Math.min(5000, 500 * sx.fails));
+  }
+  async function startSoniox() {
+    Object.assign(sx, { final: '', interim: '', speaker: null, lang: '', fails: 0, fatal: false, connected: false, reconnecting: false });
+    Object.assign(gq, { level: 0, avg: 0, sent: 0, dropped: 0 });
+    let m;
+    try { m = await openBoostedMic(); }
+    catch (e) { status(e.message + '. Allow the microphone for this page, then tap Start.', true); stop(); return; }
+    if (!running) { m.stream.getTracks().forEach(t => t.stop()); m.ctx.close(); return; }
+    Object.assign(gq, { ctx: m.ctx, stream: m.stream, gainNode: m.gain, an: m.an, raw: m.raw, out: m.out, voiceLvl: 0.01 });
+    dg.audio = true;
+    // Send 16 kHz sound (plenty for speech, a third of the data) when the phone's rate allows it.
+    const step = m.ctx.sampleRate % 16000 === 0 ? m.ctx.sampleRate / 16000 : 1;
+    sx.rate = Math.round(m.ctx.sampleRate / step);
+    const proc = m.ctx.createScriptProcessor(4096, 1, 1), mute = m.ctx.createGain();
+    mute.gain.value = 0; // the processor must be connected to the speaker to run; keep it silent
+    m.an.connect(proc); proc.connect(mute); mute.connect(m.ctx.destination);
+    proc.onaudioprocess = e => {
+      const ws = sx.ws; if (!ws || !sx.ready || ws.readyState !== 1) return;
+      const x = e.inputBuffer.getChannelData(0), n = Math.floor(x.length / step), out = new Int16Array(n);
+      for (let i = 0; i < n; i++) {
+        let s = 0; for (let k = 0; k < step; k++) s += x[i * step + k];
+        out[i] = Math.max(-1, Math.min(1, s / step)) * 0x7fff;
+      }
+      ws.send(out.buffer); gq.sent++;
+    };
+    sx.proc = proc;
+    gq.timer = setInterval(() => { micTick(); if (++gq.ticks % 5 === 0) showDiag(); }, 50);
+    sonioxConnect();
+  }
+  function stopSoniox() {
+    clearTimeout(sx.retryTimer); clearTimeout(sx.flushTimer);
+    if (!sx.proc && !sx.ws && !sx.final) return; // Soniox was not listening
+    try { sx.proc && sx.proc.disconnect(); } catch {}
+    sx.proc = null;
+    const ws = sx.ws; sx.ws = null; sx.ready = false; sx.connected = false;
+    sonioxFlush(true); sx.interim = ''; sonioxLive();
+    if (ws) {
+      // ask for the last words, show them, then close
+      ws.onclose = null;
+      ws.onmessage = ev => { sonioxMessage(ev); let j = {}; try { j = JSON.parse(ev.data); } catch {} if (j.finished) { sonioxFlush(true); closeStatement(); try { ws.close(); } catch {} } };
+      try { if (ws.readyState === 1) ws.send(''); else ws.close(); } catch {}
+      setTimeout(() => { try { ws.close(); } catch {} sonioxFlush(true); sx.interim = ''; sonioxLive(); }, 3000);
+    }
+  }
+  $('testS').onclick = async () => {
+    if (!cfg.skey) { $('sMsg').textContent = 'Paste the key first.'; return; }
+    $('testS').disabled = true; $('sMsg').textContent = 'Checking…';
+    try { await sonioxTempKey(); $('sMsg').textContent = '✅ Key works. Tap Start to listen.'; }
+    catch (e) { $('sMsg').textContent = '❌ ' + (e.status === 401 || e.status === 403 ? 'Key not accepted: copy it again from console.soniox.com.' : e.message); }
+    finally { $('testS').disabled = false; }
+  };
+
   function start() {
     const g = useGroq();
+    if (useSoniox() && !cfg.skey) { status('Soniox is chosen as the listener but has no key: open ⚙️ and paste your Soniox key (or choose another listener).', true); return; }
     if (g && !cfg.qkey) { status('Groq is chosen as the listener but has no key: open ⚙️ and paste your Groq key (or choose the phone\'s listener).', true); return; }
-    if (!g && !SR) {
+    if (!ownMic() && !SR) {
       status('This browser has no speech recognition. Use Chrome (Android/PC), Edge (PC) or Safari (iPhone).', true);
       return;
     }
@@ -1352,6 +1546,11 @@
     meetingId = last && last.mt && Date.now() - (last.ts || 0) < 30 * 60000 ? last.mt : Date.now();
     $('mic').textContent = '■ Stop'; $('mic').classList.add('on');
     keepAwake();
+    if (useSoniox()) {
+      status('Listening live with Soniox (boost ' + cfg.gain + '×) · ' + (tf() ? 'transcribing, then translating each sentence with ' : 'translating with ') + translatorName() + '…');
+      startSoniox();
+      return;
+    }
     if (g) {
       status('Listening with Groq Whisper (boost ' + cfg.gain + '×) · ' + (tf() ? 'transcribing, then translating each sentence with ' : 'translating with ') + translatorName() + '…');
       startGroq();
@@ -1364,7 +1563,7 @@
     running = false;
     $('mic').textContent = '▶ Start'; $('mic').classList.remove('on');
     try { rec && rec.stop(); } catch {}
-    stopVoice(); stopGroq();
+    stopVoice(); stopSoniox(); stopGroq();
     try { wakeLock && wakeLock.release(); } catch {}
     wakeLock = null;
     if (!$('status').classList.contains('err')) status('Stopped.');
@@ -1483,8 +1682,8 @@
   try { (JSON.parse(localStorage.getItem('lt_log') || '[]')).forEach(e => { entries.push(e); renderEntry(e); }); } catch {}
   turn = entries.length ? (entries[entries.length - 1].turn || 0) : 0;
   scrollDown(true);
-  if (iosNotSafari && !useGroq()) status(IOS_MSG + ' Or choose the Groq listener in ⚙️, which works in any browser.', true);
-  else if (!SR && !useGroq()) status('Speech recognition not available in this browser. Use Chrome, Edge, or Safari.', true);
+  if (iosNotSafari && !ownMic()) status(IOS_MSG + ' Or choose the Groq listener in ⚙️, which works in any browser.', true);
+  else if (!SR && !ownMic()) status('Speech recognition not available in this browser. Use Chrome, Edge, or Safari.', true);
   else if (!window.isSecureContext) status('Mic needs HTTPS (or localhost). Open this page over https://', true);
 })();
 </script>
